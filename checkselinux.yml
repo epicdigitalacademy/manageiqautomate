@@ -1,0 +1,51 @@
+---
+- name: Check SELinux status and report to Prometheus
+  hosts: localhost
+  become: true
+  vars:
+    pushgateway_url: "http://172.21.26.125:9091"
+    job_name: "selinux_status"
+
+  tasks:
+
+    - name: Check if 'getenforce' command exists
+      stat:
+        path: /usr/sbin/getenforce
+      register: getenforce_exists
+
+    - name: Get SELinux status
+      command: getenforce
+      when: getenforce_exists.stat.exists
+      register: selinux_status_cmd
+      changed_when: false
+      failed_when: false
+
+    - name: Set status value
+      set_fact:
+        selinux_status_raw: "{{ selinux_status_cmd.stdout | default('Unknown') | trim }}"
+        selinux_status_value: >-
+          {% if selinux_status_raw == 'Enforcing' %}
+            2
+          {% elif selinux_status_raw == 'Permissive' %}
+            1
+          {% elif selinux_status_raw == 'Disabled' %}
+            0
+          {% else %}
+            -1
+          {% endif %}
+
+    - name: Debug SELinux status
+      debug:
+        msg: "SELinux is {{ selinux_status_raw }} (value: {{ selinux_status_value }})"
+
+    - name: Push SELinux status to Prometheus Pushgateway
+      uri:
+        url: "{{ pushgateway_url }}/metrics/job/{{ job_name }}/instance/{{ inventory_hostname }}"
+        method: POST
+        body: |
+          # TYPE selinux_status gauge
+          # HELP selinux_status 0=Disabled, 1=Permissive, 2=Enforcing, -1=Unknown
+          selinux_status{host="{{ inventory_hostname }}",status="{{ selinux_status_raw }}"} {{ selinux_status_value }}
+        headers:
+          Content-Type: "text/plain"
+        status_code: 202
