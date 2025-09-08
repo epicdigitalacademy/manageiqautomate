@@ -1,0 +1,77 @@
+---
+- name: Check Git installation and version with Prometheus reporting
+  hosts: localhost
+  gather_facts: false
+  vars:
+    min_git_version: "2.0.0"
+    pushgateway_url: "http://172.21.26.125:9091"
+    job_name: "git_version_check"
+  
+  tasks:
+    - name: Check if git command is available
+      command: which git
+      register: git_installed_check
+      ignore_errors: yes
+      changed_when: false
+      
+    - name: Try to get git version
+      command: git --version
+      register: git_version_check
+      ignore_errors: yes
+      changed_when: false
+      
+    - name: Debug command results
+      debug:
+        msg:
+          - "which git exit code: {{ git_installed_check.rc }}"
+          - "which git stdout: '{{ git_installed_check.stdout }}'"
+          - "git --version exit code: {{ git_version_check.rc }}"
+          - "git --version stdout: '{{ git_version_check.stdout }}'"
+          - "git --version stderr: '{{ git_version_check.stderr }}'"
+
+    - name: Set Git installation status
+      set_fact:
+        git_installed: "{{ 1 if git_installed_check.rc == 0 or git_version_check.rc == 0 else 0 }}"
+        git_status_text: "{{ 'installed' if git_installed_check.rc == 0 or git_version_check.rc == 0 else 'missing' }}"
+        
+    - name: Extract Git version from output
+      set_fact:
+        git_version_string: "{{ git_version_check.stdout | regex_search('\\d+\\.\\d+(?:\\.\\d+)?') }}"
+      when: git_version_check.rc == 0
+
+    - name: Compare Git version to minimum
+      set_fact:
+        git_version_ok: "{{ (git_version_string is version(min_git_version, '>=')) | ternary(1, 0) }}"
+        git_version_status: "{{ 'ok' if git_version_string is version(min_git_version, '>=') else 'outdated' }}"
+      when: git_version_string is defined
+
+    - name: Set defaults for missing version
+      set_fact:
+        git_version_string: "{{ git_version_string | default('unknown') }}"
+        git_version_status: "{{ git_version_status | default('unknown') }}"
+        git_version_ok: "{{ git_version_ok | default(0) }}"
+        
+    - name: Debug final Git information
+      debug:
+        msg:
+          - "Git installed: {{ git_installed }} ({{ git_status_text }})"
+          - "Git version: {{ git_version_string }}"
+          - "Version status: {{ git_version_status }} (min required: {{ min_git_version }})"
+
+    - name: Push Git status and version info to Prometheus Pushgateway
+      uri:
+        url: "{{ pushgateway_url }}/metrics/job/{{ job_name }}/instance/{{ inventory_hostname }}"
+        method: POST
+        body: |
+          # HELP git_installed 1 = installed, 0 = missing
+          # TYPE git_installed gauge
+          git_installed{host="{{ inventory_hostname }}",status="{{ git_status_text }}"} {{ git_installed }}
+
+          # HELP git_version_info Git version and compliance with required minimum
+          # TYPE git_version_info gauge
+          git_version_info{host="{{ inventory_hostname }}",version="{{ git_version_string }}",compliance="{{ git_version_status }}"} {{ git_version_ok }}
+        headers:
+          Content-Type: "text/plain"
+        status_code: [200, 202]
+      ignore_errors: yes
+      delegate_to: localhost
